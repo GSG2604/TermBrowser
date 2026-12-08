@@ -4,7 +4,14 @@ A Chromium browser in the terminal. Pages are rendered offscreen by Electron and
 text by [TermRender](https://github.com/GSG2604/TermRender). The terminal's mouse and keyboard go to
 the page. You can sign in, watch YouTube, and use tabs.
 
-<!-- screenshot: a page in the terminal -->
+![YouTube in TermBrowser, in FastTerm with a 1 px font](docs/youtube.gif)
+
+*YouTube in [FastTerm](https://github.com/GSG2604/FastTerm) with a 1 px font. Every pixel you see is
+a half-block character.*
+
+![The same idea with a 5 px font](docs/blocks.gif)
+
+*With a 5 px font the blocks show. The video is Big Buck Bunny (© Blender Foundation, CC BY 3.0).*
 
 ```
 run.bat                      reopen the last tabs (Google the first time)

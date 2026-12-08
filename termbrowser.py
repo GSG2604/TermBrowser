@@ -830,6 +830,7 @@ def loop(page, st, app, stats, log, stream, out, tin):
     hud_dirty = True
     grid = None
     shown_state = None
+    shown_kit = None  # the kit's panel state given to the renderer (it lays it on the card)
 
     while not app.quit:
         evs = tin.events()
@@ -900,6 +901,20 @@ def loop(page, st, app, stats, log, stream, out, tin):
             app.flash(page.dialog)
             page.dialog = ""
         ostate = app.overlay_state()
+        # the settings panel (termrender.ui) is laid by the renderer while scaling, on the card: the page keeps
+        # coming as a texture and never comes down to the CPU. Only the old overlays (address bar, toasts) still
+        # take the CPU path below.
+        kit_on = ostate is not None and ostate[0] == "kit"
+        if kit_on and ostate != shown_kit:
+            renderer.set_overlay(app.ui.layer())  # a copy of the panel's box: uploaded once, when it changed
+            shown_kit = ostate
+            stream.refresh()  # a still page: the last frame again, now with the panel
+        elif not kit_on and shown_kit is not None:
+            renderer.set_overlay(None)
+            shown_kit = None
+            stream.refresh()
+        if kit_on:
+            ostate = None
         overlay_dirty = ostate != shown_state
         if need_full:
             need_full = False

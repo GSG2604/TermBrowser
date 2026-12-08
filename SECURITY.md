@@ -44,7 +44,7 @@ Checked:
 
 Open:
 
-- **Electron version.** castlabs 41.7.1 is in use. Electron only patches the last three major
+- **Electron version.** castlabs 45.5.0 is in use. Electron only patches the last three major
   versions, so it should be kept current.
 - **`openExternal`** (links to other apps: `mailto:`, `ms-settings:`...) asks today. Consider always
   denying it.

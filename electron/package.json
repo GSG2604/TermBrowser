@@ -6,6 +6,6 @@
   "main": "main.cjs",
   "license": "MIT",
   "devDependencies": {
-    "electron": "github:castlabs/electron-releases#v41.7.1+wvcus"
+    "electron": "github:castlabs/electron-releases#v45.5.0+wvcus"
   }
 }

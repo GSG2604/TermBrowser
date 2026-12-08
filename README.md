@@ -23,7 +23,7 @@ run.bat --color 256 --charset sextants
 
 - **Windows 10/11.** Only tested on Windows 11.
 - **Python 3.12 or newer.**
-- **Node.js (npm)**, to download Electron.
+- **Node.js 22.12 or newer (npm)**, to download Electron.
 - **A terminal** with 24-bit color, SGR mouse reporting and VT input. Windows Terminal works, and
   [FastTerm](https://github.com/GSG2604/FastTerm) is the fastest with full-screen video.
 

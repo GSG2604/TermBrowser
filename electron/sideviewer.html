@@ -1,0 +1,750 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>TermBrowser</title>
+<!-- Writeboard's Navegador component (SideViewer) as it is: one page with a <webview> per tab, the handle
+     and the panel over them. Chromium composes everything (backdrop-filter included) and main.cjs sends
+     the finished picture to termbrowser.py, which only converts it. Changes from the component: the
+     wb.* calls go to window.tb (host-preload.cjs), no note corners, and --sv-zoom sizes handle and panel
+     for the terminal (main.cjs sets it). -->
+<style>
+html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #000; }
+.sv-wrap { --sv-zoom: 1; position: relative; width: 100%; height: 100%; overflow: hidden; background: #000; color: #fff; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+.sv-frames { position: absolute; inset: 0; z-index: 1; }
+/* The page of a webview is drawn in another process and does not always honour visibility: the active
+   one goes on top (z-index) and the others are also transparent. No display:none nor resizing, so they
+   neither reload nor lose their scroll. */
+.sv-frames > webview { position: absolute; inset: 0; width: 100%; height: 100%; border: none; overflow: hidden; display: flex; z-index: 0; opacity: 0; visibility: hidden; pointer-events: none; }
+.sv-frames > .sv-on { z-index: 1; opacity: 1; visibility: visible; pointer-events: auto; }
+.sv-wrap.sv-dragging .sv-frames > * { pointer-events: none !important; }
+
+.sv-handle { position: absolute; right: 15px; top: 20px; width: 44px; height: 44px; padding: 0; background: rgba(255,255,255,0.15); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); color: #fff; border-radius: 50%; display: flex; align-items: center; justify-content: center; cursor: move; z-index: 1000; border: 1px solid rgba(255,255,255,0.25); box-shadow: 0 2px 8px rgba(0,0,0,0.5); opacity: 0.7; transition: opacity .3s, background .3s, box-shadow .3s; user-select: none; touch-action: none; transform: scale(var(--sv-zoom)); transform-origin: center; }
+.sv-handle:hover { opacity: 1; background: rgba(255,255,255,0.25); box-shadow: 0 3px 12px rgba(0,0,0,0.6); }
+.sv-handle svg { filter: drop-shadow(0 1px 2px rgba(0,0,0,0.65)); pointer-events: none; }
+
+.sv-overlay { position: absolute; inset: 0; background: rgba(10,10,10,0.85); backdrop-filter: blur(15px); -webkit-backdrop-filter: blur(15px); display: none; flex-direction: column; align-items: center; justify-content: center; z-index: 900; }
+.sv-overlay.sv-open { display: flex; }
+.sv-box { width: 90%; max-width: 300px; text-align: center; zoom: var(--sv-zoom); }
+.sv-mode { margin-bottom: 15px; font-size: 10px; opacity: .7; display: inline-flex; align-items: center; gap: 6px; cursor: pointer; user-select: none; }
+.sv-url { box-sizing: border-box; width: 100%; padding: 12px 16px; background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.2); border-radius: 12px; color: #fff; font-size: 14px; outline: none; margin-bottom: 20px; transition: all .3s; }
+.sv-url::placeholder { color: rgba(255,255,255,0.45); }
+.sv-url:focus { border-color: rgba(255,255,255,0.5); background: rgba(255,255,255,0.12); }
+.sv-row { display: flex; gap: 10px; margin-bottom: 20px; justify-content: center; }
+.sv-btn { display: inline-flex; align-items: center; gap: 6px; background: rgba(255,255,255,0.1); border: 1px solid rgba(255,255,255,0.1); color: #fff; padding: 8px 12px; border-radius: 8px; cursor: pointer; font-size: 11px; }
+.sv-btn:hover { background: rgba(255,255,255,0.16); }
+.sv-tabs { display: flex; flex-direction: column; gap: 8px; width: 100%; margin-bottom: 25px; max-height: 40vh; overflow-y: auto; scrollbar-width: none; }
+.sv-tab { width: 100%; color: inherit; font: inherit; text-align: left; display: flex; align-items: center; justify-content: space-between; padding: 6px 8px; background: rgba(255,255,255,0.05); border-radius: 12px; font-size: 13px; cursor: pointer; border: 1px solid transparent; transition: all .2s; min-height: 44px; }
+.sv-tab:hover { background: rgba(255,255,255,0.1); }
+.sv-tab.sv-active { background: rgba(255,255,255,0.15); border-color: rgba(255,255,255,0.3); }
+.sv-tab-icon { padding-right: 12px; display: flex; align-items: center; justify-content: center; opacity: .9; }
+.sv-tab-text { display: flex; flex-direction: column; justify-content: center; align-items: flex-start; overflow: hidden; flex-grow: 1; min-width: 0; }
+.sv-tab-text b { font-size: 13px; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; width: 100%; font-weight: 600; text-align: left; }
+.sv-tab-text span { font-size: 11px; opacity: .6; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; width: 100%; margin-top: 2px; text-align: left; }
+.sv-tab-close { align-self: center; margin-left: 10px; flex-shrink: 0; opacity: .5; font-size: 18px; padding-left: 10px; line-height: 1; }
+.sv-tab-close:hover { opacity: 1; color: #ff5f57; }
+.sv-shortcuts { display: flex; gap: 20px; justify-content: center; }
+.sv-short { background: none; border: none; color: #fff; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 8px; font-size: 11px; }
+.sv-short-icon { width: 48px; height: 48px; border-radius: 14px; background: rgba(255,255,255,0.05); display: flex; align-items: center; justify-content: center; transition: background .2s; }
+.sv-short:hover .sv-short-icon { background: rgba(255,255,255,0.1); }
+.sv-empty { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 24px; text-align: center; background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); z-index: 0; }
+.sv-empty h1 { font-size: 24px; font-weight: 700; margin: 0; letter-spacing: -0.5px; zoom: var(--sv-zoom); }
+.sv-empty p { font-size: 14px; line-height: 1.6; opacity: .85; margin: 0; zoom: var(--sv-zoom); }
+/* our pickers for controls whose Chromium popup never reaches the frames (preload.cjs): suggestions, dates, colors.
+   .sv-widget is placed at the control (page pixels, no zoom); the box inside carries the UI zoom. */
+.sv-widget { position: absolute; z-index: 1050; display: none; }
+.sv-widget.sv-open { display: block; }
+.sv-wbox { zoom: var(--sv-zoom); background: rgb(30,30,34); color: #eee; border: 1px solid rgba(255,255,255,0.18); border-radius: 10px; box-shadow: 0 8px 28px rgba(0,0,0,0.55); font: 13px system-ui, "Segoe UI", sans-serif; padding: 6px; user-select: none; }
+.sv-wlist { max-height: 260px; overflow-y: auto; scrollbar-width: thin; min-width: 160px; }
+.sv-witem { padding: 6px 10px; border-radius: 6px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sv-witem small { opacity: .55; margin-left: 8px; }
+.sv-witem:hover { background: rgba(255,255,255,0.08); }
+.sv-witem.sv-on { background: rgba(90,150,255,0.35); }
+.sv-whead { display: flex; align-items: center; justify-content: space-between; padding: 2px 2px 6px; font-weight: 600; text-transform: capitalize; }
+.sv-wnav { background: none; border: none; color: #eee; font-size: 16px; width: 28px; height: 26px; border-radius: 6px; cursor: pointer; }
+.sv-wnav:hover { background: rgba(255,255,255,0.1); }
+.sv-wgrid { display: grid; grid-template-columns: repeat(7, 32px); gap: 2px; text-align: center; }
+.sv-wgrid.sv-months { grid-template-columns: repeat(3, 72px); }
+.sv-wdow { font-size: 11px; opacity: .5; padding: 2px 0 4px; }
+.sv-wday { height: 28px; line-height: 28px; border-radius: 6px; cursor: pointer; }
+.sv-wday:hover { background: rgba(255,255,255,0.1); }
+.sv-wday.sv-other { opacity: .35; }
+.sv-wday.sv-today { box-shadow: inset 0 0 0 1px rgba(255,255,255,0.45); }
+.sv-wday.sv-on { background: rgba(90,150,255,0.6); color: #fff; }
+.sv-wday.sv-off { opacity: .2; pointer-events: none; }
+.sv-wfoot { display: flex; gap: 6px; justify-content: space-between; align-items: center; margin-top: 8px; }
+.sv-wfoot .sv-btn { font-size: 12px; padding: 5px 10px; }
+.sv-wfoot .sv-allow { background: rgba(90,150,255,0.35); border-color: rgba(120,170,255,0.5); }
+.sv-wtime { display: flex; align-items: center; gap: 4px; }
+.sv-wtime input, .sv-whex { width: 42px; background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.2); border-radius: 6px; color: #fff; font: inherit; padding: 4px 6px; text-align: center; outline: none; }
+.sv-whex { width: 80px; text-align: left; }
+.sv-wtime input:focus, .sv-whex:focus { border-color: rgba(120,170,255,0.8); }
+.sv-wsv { position: relative; width: 220px; height: 140px; border-radius: 6px; cursor: crosshair; touch-action: none; }
+.sv-whue { position: relative; width: 220px; height: 14px; margin-top: 8px; border-radius: 7px; cursor: pointer; touch-action: none; background: linear-gradient(90deg, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00); }
+.sv-wdot { position: absolute; width: 12px; height: 12px; margin: -6px 0 0 -6px; border-radius: 50%; border: 2px solid #fff; box-shadow: 0 0 2px rgba(0,0,0,0.8); pointer-events: none; }
+.sv-whue .sv-wdot { top: 50%; }
+.sv-wswatches { display: grid; grid-template-columns: repeat(10, 18px); gap: 4px; margin-top: 8px; }
+.sv-wswatch { width: 18px; height: 18px; border-radius: 4px; cursor: pointer; border: 1px solid rgba(255,255,255,0.25); }
+.sv-wprev { width: 28px; height: 22px; border-radius: 5px; border: 1px solid rgba(255,255,255,0.3); }
+/* a page asks for a permission: over everything, the page still visible behind */
+.sv-perm { position: absolute; inset: 0; display: none; align-items: flex-start; justify-content: center; z-index: 1100; background: rgba(0,0,0,0.35); }
+.sv-perm.sv-open { display: flex; }
+.sv-perm-box { margin-top: 40px; zoom: var(--sv-zoom); width: 320px; padding: 16px 18px; border-radius: 14px; background: rgba(20,20,24,0.92); backdrop-filter: blur(15px); -webkit-backdrop-filter: blur(15px); border: 1px solid rgba(255,255,255,0.18); box-shadow: 0 8px 30px rgba(0,0,0,0.6); }
+.sv-perm-site { font-size: 13px; font-weight: 600; word-break: break-all; }
+.sv-perm-what { font-size: 13px; opacity: .85; margin: 6px 0 14px; }
+.sv-perm-more { font-size: 11px; opacity: .55; margin-bottom: 12px; }
+.sv-perm-row { display: flex; gap: 10px; justify-content: flex-end; }
+.sv-perm-row .sv-btn { font-size: 12px; padding: 8px 14px; }
+.sv-perm-row .sv-allow { background: rgba(90,150,255,0.35); border-color: rgba(120,170,255,0.5); }
+</style>
+</head>
+<body>
+<div class="sv-wrap">
+  <div class="sv-empty">
+    <h1>SideViewer</h1>
+    <p>Pulsa el botón redondo para abrir el panel, escribe una URL o usa un acceso directo.</p>
+  </div>
+  <div class="sv-frames"></div>
+  <div class="sv-overlay">
+    <div class="sv-box">
+      <label class="sv-mode"><input type="checkbox" data-mobile> MODO MÓVIL (NUEVAS PESTAÑAS)</label>
+      <input type="text" class="sv-url" placeholder="URL o búsqueda...">
+      <div class="sv-row">
+        <button type="button" class="sv-btn" data-refresh title="Recargar la pestaña activa">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+          Recargar
+        </button>
+        <button type="button" class="sv-btn" data-ua title="Alternar móvil / escritorio en la pestaña activa">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 16H3V6h14v2"/><rect x="11" y="10" width="8" height="12" rx="1.5"/></svg>
+          Móvil / PC
+        </button>
+      </div>
+      <div class="sv-tabs"></div>
+      <div class="sv-shortcuts">
+        <button type="button" class="sv-short" data-go="https://open.spotify.com">
+          <div class="sv-short-icon"><svg width="24" height="24" viewBox="0 0 24 24"><path fill="#1DB954" d="M12 0C5.4 0 0 5.4 0 12s5.4 12 12 12 12-5.4 12-12S18.660 0 12 0zm5.521 17.34c-.24.359-.66.48-1.021.24-2.82-1.74-6.36-2.101-10.561-1.141-.418.122-.779-.179-.899-.539-.12-.421.18-.78.54-.9 4.560-1.021 8.520-.6 11.640 1.32.42.18.479.659.301 1.02zm1.44-3.3c-.301.42-.841.6-1.262.3-3.239-1.98-8.159-2.58-11.939-1.38-.479.12-1.02-.12-1.14-.6-.12-.48.12-1.021.6-1.141C9.6 9.9 15 10.561 18.72 12.84c.361.181.54.78.241 1.2zm.12-3.36C15.24 8.4 8.82 8.16 5.16 9.301c-.6.179-1.2-.181-1.38-.721-.18-.601.18-1.2.72-1.381 4.26-1.26 11.28-1.02 15.721 1.621.539.3.719 1.02.419 1.56-.299.421-1.02.599-1.559.3z"/></svg></div>
+          <span>Spotify</span>
+        </button>
+        <button type="button" class="sv-short" data-go="https://m.youtube.com">
+          <div class="sv-short-icon"><svg width="24" height="24" viewBox="0 0 24 24"><path fill="#FF0000" d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.070 0 12 0 12s0 3.930.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.930 24 12 24 12s0-3.930-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z"/></svg></div>
+          <span>YouTube</span>
+        </button>
+      </div>
+    </div>
+  </div>
+  <div class="sv-widget"></div>
+  <div class="sv-perm">
+    <div class="sv-perm-box" role="dialog">
+      <div class="sv-perm-site"></div>
+      <div class="sv-perm-what"></div>
+      <div class="sv-perm-more"></div>
+      <div class="sv-perm-row">
+        <button type="button" class="sv-btn" data-deny>Denegar</button>
+        <button type="button" class="sv-btn sv-allow" data-allow>Permitir</button>
+      </div>
+    </div>
+  </div>
+  <button type="button" class="sv-handle" title="Pestañas (arrastra para mover)">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+  </button>
+</div>
+<script>
+// Tabbed browser, SideViewer style. State (saved by main.cjs in tabs.json):
+// { tabs: [{ id, url, title, mobile }], active, mobile, handle: { x, y } | null }
+const $ = (s) => document.querySelector(s);
+const wrap = $(".sv-wrap"), frames = $(".sv-frames"), overlay = $(".sv-overlay");
+const urlInput = $(".sv-url"), tabBar = $(".sv-tabs"), mobileToggle = $("[data-mobile]");
+const handle = $(".sv-handle"), empty = $(".sv-empty"), perm = $(".sv-perm"), widgetEl = $(".sv-widget");
+const widget = { view: null, modal: false, kind: null, data: null, original: null, changed: false }; // our open picker
+
+let UA_DESKTOP = navigator.userAgent, UA_MOBILE = navigator.userAgent;
+const state = { tabs: [], active: null, mobile: true, handle: null };
+const views = new Map(); // id -> { view, tabEl, guest (webContents id, once attached) }
+
+const save = () => tb.save({
+  tabs: state.tabs.map(({ id, url, title, mobile }) => ({ id, url, title, mobile })),
+  active: state.active, mobile: state.mobile, handle: state.handle,
+});
+const newId = () => Math.random().toString(36).slice(2, 9);
+const domainOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return u; } };
+
+function normalize(raw) {
+  const v = String(raw || "").trim();
+  if (!v) return null;
+  if (/^https?:\/\//i.test(v) || /^(about|data|file):/i.test(v)) return v;
+  if (!/\s/.test(v) && /^[\w-]+(\.[\w-]+)+(:\d+)?(\/.*)?$/.test(v)) return "https://" + v;
+  if (/^localhost(:\d+)?(\/.*)?$/i.test(v)) return "http://" + v;
+  return "https://www.google.com/search?q=" + encodeURIComponent(v);
+}
+
+// what main.cjs needs to route input: the active page, the panel, where the handle is
+function guestOf(v) {
+  if (!v) return null;
+  try { v.guest = v.view.getWebContentsId(); } catch { /* not attached yet */ }
+  return v.guest || null;
+}
+
+function report() {
+  const v = views.get(state.active);
+  const r = handle.getBoundingClientRect();
+  tb.report({
+    guest: guestOf(v),
+    overlay: overlay.classList.contains("sv-open") || perm.classList.contains("sv-open"), // input to us
+    // one of our pickers: the mouse over it is ours; a modal one (dates, colors) takes the keys as well
+    widget: widgetEl.classList.contains("sv-open") ? rectOfEl(widgetEl) : null,
+    widgetModal: widgetEl.classList.contains("sv-open") && widget.modal,
+    handle: { x: r.left, y: r.top, w: r.width, h: r.height },
+    tabs: state.tabs.length,
+  });
+}
+
+// --- panel
+function toggleOverlay(show) {
+  overlay.classList.toggle("sv-open", show);
+  if (show) setTimeout(() => urlInput.focus(), 0);
+  else focusActive();
+  report();
+}
+overlay.addEventListener("pointerdown", (e) => { if (e.target === overlay && state.tabs.length) toggleOverlay(false); });
+overlay.addEventListener("keydown", (e) => { if (e.key === "Escape" && state.tabs.length) toggleOverlay(false); });
+
+function focusActive() {
+  const v = views.get(state.active);
+  if (v) v.view.focus();
+}
+
+// --- handle, draggable on both axes (position as a fraction of the page)
+function placeHandle() {
+  if (!state.handle) { handle.style.left = ""; handle.style.top = ""; handle.style.right = ""; }
+  else {
+    handle.style.right = "auto";
+    handle.style.left = `calc(${state.handle.x * 100}% - 22px)`;
+    handle.style.top = `calc(${state.handle.y * 100}% - 22px)`;
+  }
+  report();
+}
+let drag = null;
+handle.addEventListener("pointerdown", (e) => {
+  if (e.button !== 0) return;
+  e.stopPropagation();
+  drag = { x: e.clientX, y: e.clientY, moved: false };
+  handle.setPointerCapture(e.pointerId);
+});
+handle.addEventListener("pointermove", (e) => {
+  if (!drag) return;
+  if (!drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 4) return;
+  drag.moved = true;
+  wrap.classList.add("sv-dragging");
+  const r = wrap.getBoundingClientRect();
+  const rh = handle.getBoundingClientRect();
+  const mx = (rh.width / 2 + 5) / r.width, my = (rh.height / 2 + 5) / r.height;
+  const clamp = (v, m) => Math.max(m, Math.min(1 - m, v));
+  state.handle = { x: clamp((e.clientX - r.left) / r.width, mx), y: clamp((e.clientY - r.top) / r.height, my) };
+  placeHandle();
+});
+const endDrag = (e) => {
+  if (!drag) return;
+  const moved = drag.moved;
+  drag = null;
+  wrap.classList.remove("sv-dragging");
+  if (handle.hasPointerCapture(e.pointerId)) handle.releasePointerCapture(e.pointerId);
+  if (moved) save();
+  else toggleOverlay(!overlay.classList.contains("sv-open"));
+};
+handle.addEventListener("pointerup", endDrag);
+handle.addEventListener("pointercancel", (e) => { if (drag) { drag.moved = true; endDrag(e); } });
+handle.addEventListener("dblclick", (e) => e.stopPropagation());
+
+// --- tabs
+const ICON_MOBILE = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/></svg>';
+const ICON_DESKTOP = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M2 20h20"/></svg>';
+
+function fillTab(tab) {
+  const el = views.get(tab.id)?.tabEl;
+  if (!el) return;
+  el.replaceChildren();
+  const icon = document.createElement("div");
+  icon.className = "sv-tab-icon";
+  icon.innerHTML = tab.mobile ? ICON_MOBILE : ICON_DESKTOP; // our own constants, nothing from pages
+  const text = document.createElement("div");
+  text.className = "sv-tab-text";
+  const t = document.createElement("b");
+  t.textContent = tab.title || "Cargando...";
+  const d = document.createElement("span");
+  d.textContent = domainOf(tab.url);
+  text.append(t, d);
+  const close = document.createElement("span");
+  close.className = "sv-tab-close";
+  close.textContent = "×";
+  close.title = "Cerrar pestaña";
+  el.append(icon, text, close);
+}
+
+function makeView(tab) {
+  const view = document.createElement("webview");
+  // no partition: the app's default session, where the sign-ins of the old engine are
+  view.setAttribute("allowpopups", "true");
+  view.setAttribute("useragent", tab.mobile ? UA_MOBILE : UA_DESKTOP);
+  view.setAttribute("src", tab.url);
+  const onNav = (e) => {
+    if (!/^https?:\/\//i.test(e.url)) return;
+    tab.url = e.url;
+    fillTab(tab);
+    save();
+  };
+  view.addEventListener("did-navigate", onNav);
+  view.addEventListener("did-navigate-in-page", (e) => { if (e.isMainFrame) onNav(e); });
+  view.addEventListener("page-title-updated", (e) => { tab.title = e.title; fillTab(tab); save(); });
+  view.addEventListener("dom-ready", () => { if (tab.id === state.active) report(); });
+  // our pickers (preload.cjs of the tab): only the visible tab's
+  view.addEventListener("ipc-message", (e) => {
+    if (e.channel === "tb-widget" && tab.id === state.active) onWidget(view, e.args[0] || {});
+  });
+  view.addEventListener("did-start-navigation", (e) => { if (e.isMainFrame && widget.view === view) hideWidget(); });
+  view.addEventListener("did-attach", () => {
+    const v = views.get(tab.id);
+    if (v) v.guest = view.getWebContentsId();
+    if (tab.id === state.active) { report(); if (!overlay.classList.contains("sv-open")) view.focus(); }
+  });
+  frames.appendChild(view);
+  return view;
+}
+
+function mountTab(tab) {
+  const tabEl = document.createElement("button");
+  tabEl.type = "button";
+  tabEl.className = "sv-tab";
+  tabEl.addEventListener("click", (e) => {
+    if (e.target.classList.contains("sv-tab-close")) closeTab(tab.id);
+    else { switchTab(tab.id); toggleOverlay(false); }
+  });
+  tabBar.appendChild(tabEl);
+  views.set(tab.id, { view: makeView(tab), tabEl, guest: null });
+  fillTab(tab);
+}
+
+function createTab(raw, forceMobile) {
+  const url = normalize(raw);
+  if (!url) return;
+  const tab = { id: newId(), url, title: "", mobile: typeof forceMobile === "boolean" ? forceMobile : state.mobile };
+  state.tabs.push(tab);
+  mountTab(tab);
+  switchTab(tab.id);
+  toggleOverlay(false);
+}
+
+function switchTab(id) {
+  state.active = id;
+  if (widget.view) hideWidget(true);
+  for (const [tid, v] of views) {
+    v.tabEl.classList.toggle("sv-active", tid === id);
+    v.view.classList.toggle("sv-on", tid === id);
+  }
+  empty.style.display = state.tabs.length ? "none" : "";
+  if (!overlay.classList.contains("sv-open")) focusActive();
+  save();
+  report();
+}
+
+function closeTab(id) {
+  const v = views.get(id);
+  if (v) { v.view.remove(); v.tabEl.remove(); views.delete(id); }
+  const i = state.tabs.findIndex((t) => t.id === id);
+  if (i >= 0) state.tabs.splice(i, 1);
+  if (String(state.active) === String(id)) {
+    const next = state.tabs[Math.min(i, state.tabs.length - 1)];
+    state.active = next ? next.id : null;
+  }
+  switchTab(state.active);
+  if (!state.tabs.length) toggleOverlay(true);
+}
+
+function cycleTab(step) {
+  if (state.tabs.length < 2) return;
+  const i = state.tabs.findIndex((t) => t.id === state.active);
+  switchTab(state.tabs[(i + step + state.tabs.length) % state.tabs.length].id);
+}
+
+const activeTab = () => state.tabs.find((t) => t.id === state.active);
+
+// --- actions
+$("[data-refresh]").addEventListener("click", () => {
+  const v = views.get(state.active);
+  if (v) v.view.reload();
+  toggleOverlay(false);
+});
+
+$("[data-ua]").addEventListener("click", () => {
+  const tab = activeTab(), v = tab && views.get(tab.id);
+  if (!v) return;
+  tab.mobile = !tab.mobile;
+  fillTab(tab);
+  save();
+  // main.cjs applies the whole identity (user agent, client hints, platform) and reloads
+  try { v.view.setUserAgent(tab.mobile ? UA_MOBILE : UA_DESKTOP); tb.mode(guestOf(v), tab.mobile); }
+  catch { v.view.remove(); v.view = makeView(tab); switchTab(tab.id); }
+  toggleOverlay(false);
+});
+
+mobileToggle.addEventListener("change", () => { state.mobile = mobileToggle.checked; save(); });
+
+urlInput.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { createTab(urlInput.value); urlInput.value = ""; }
+});
+document.querySelectorAll("[data-go]").forEach((b) => b.addEventListener("click", () => createTab(b.dataset.go, true)));
+
+// --- permissions a page asks for (main.cjs holds the request until we answer), one at a time
+const PERM_TEXT = {
+  geolocation: "conocer tu ubicación",
+  notifications: "mostrarte notificaciones",
+  midi: "usar tus dispositivos MIDI", midiSysex: "controlar tus dispositivos MIDI",
+  pointerLock: "bloquear el puntero del ratón", keyboardLock: "capturar el teclado",
+  "clipboard-read": "leer el portapapeles",
+  "display-capture": "capturar tu pantalla",
+  openExternal: "abrir una aplicación externa",
+  "idle-detection": "saber cuándo estás inactivo",
+  "window-management": "gestionar ventanas en tus pantallas",
+  "storage-access": "usar sus cookies dentro de otro sitio", "top-level-storage-access": "usar sus cookies dentro de otro sitio",
+  "speaker-selection": "elegir la salida de audio",
+  "persistent-storage": "guardar datos de forma permanente",
+};
+function permText(c) {
+  if (c.permission === "media") {
+    const v = c.media.includes("video"), a = c.media.includes("audio");
+    return v && a ? "usar tu cámara y tu micrófono" : v ? "usar tu cámara" : a ? "usar tu micrófono" : "usar tu cámara o tu micrófono";
+  }
+  return PERM_TEXT[c.permission] || `usar el permiso "${c.permission}"`;
+}
+const permQueue = [];
+function showPerm() {
+  const c = permQueue[0];
+  perm.classList.toggle("sv-open", !!c);
+  if (c) {
+    perm.querySelector(".sv-perm-site").textContent = domainOf(c.origin) || c.origin; // textContent: nothing from pages as HTML
+    perm.querySelector(".sv-perm-what").textContent = "quiere " + permText(c);
+    perm.querySelector(".sv-perm-more").textContent = c.external ? c.external : (permQueue.length > 1 ? `y ${permQueue.length - 1} más` : "");
+    setTimeout(() => perm.querySelector("[data-deny]").focus(), 0);
+  } else if (!overlay.classList.contains("sv-open")) focusActive();
+  report();
+}
+function answerPerm(allow) {
+  const c = permQueue.shift();
+  if (c) tb.permission(c.id, allow);
+  showPerm();
+}
+perm.querySelector("[data-allow]").addEventListener("click", () => answerPerm(true));
+perm.querySelector("[data-deny]").addEventListener("click", () => answerPerm(false));
+perm.addEventListener("keydown", (e) => { if (e.key === "Escape") answerPerm(false); });
+
+// --- our pickers (preload.cjs of the tab sends "tb-widget": show / index / hide; we answer pick / live / closed)
+// Everything from pages goes in as textContent / values, never as HTML.
+const MONTHS = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
+const DOW = ["L", "M", "X", "J", "V", "S", "D"];
+const SWATCHES = ["#000000", "#444444", "#888888", "#cccccc", "#ffffff", "#e53935", "#fb8c00", "#fdd835", "#43a047", "#00acc1",
+                  "#1e88e5", "#3949ab", "#8e24aa", "#d81b60", "#6d4c41", "#ff8a80", "#ffd180", "#ccff90", "#80d8ff", "#b388ff"];
+const pad = (n, w = 2) => String(n).padStart(w, "0");
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const rectOfEl = (e) => { const r = e.getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; };
+
+function toTab(msg) { if (widget.view) try { widget.view.send("tb-widget", msg); } catch { /* gone */ } }
+
+function hideWidget(cancel) {
+  if (!widget.view) return;
+  if (cancel) {
+    // a color dragged live and then cancelled goes back to what it was
+    if (widget.changed && widget.original != null) toTab({ op: "pick", value: widget.original });
+    else toTab({ op: "closed" });
+  }
+  widget.view = null; widget.kind = null; widget.modal = false; widget.changed = false;
+  widgetEl.classList.remove("sv-open");
+  widgetEl.replaceChildren();
+  if (!overlay.classList.contains("sv-open") && !perm.classList.contains("sv-open")) focusActive();
+  report();
+}
+
+function pick(value) { toTab(typeof value === "number" ? { op: "pick", index: value } : { op: "pick", value }); widget.changed = false; hideWidget(false); }
+
+// under the control, or above it when there is no room; inside the page sideways
+function placeWidget(rect) {
+  widgetEl.style.left = "0px"; widgetEl.style.top = "0px";
+  widgetEl.classList.add("sv-open");
+  const w = widgetEl.offsetWidth, h = widgetEl.offsetHeight, W = wrap.clientWidth, H = wrap.clientHeight;
+  let y = rect.y + rect.h + 2;
+  if (y + h > H && rect.y - h - 2 >= 0) y = rect.y - h - 2;
+  widgetEl.style.left = Math.max(0, Math.min(rect.x, W - w)) + "px";
+  widgetEl.style.top = Math.max(0, Math.min(y, H - h)) + "px";
+}
+
+function onWidget(view, m) {
+  if (m.op === "hide") { if (widget.view === view) hideWidget(false); return; }
+  if (m.op === "index") { if (widget.view === view && widget.kind === "list") markItem(m.index); return; }
+  if (m.op !== "show") return;
+  // suggestions already open: only the rows change (a new box each keystroke flashed black with GPU frames)
+  const list = widgetEl.querySelector(".sv-wlist");
+  if (m.kind === "list" && widget.view === view && widget.kind === "list" && list) {
+    widget.data = m;
+    fillList(list, m);
+    placeWidget(m.rect);
+    markItem(m.index);
+    return;
+  }
+  widget.view = view; widget.kind = m.kind; widget.data = m; widget.modal = m.kind !== "list";
+  widget.original = m.kind === "color" ? m.value : null; widget.changed = false;
+  const box = el("div", "sv-wbox");
+  if (m.kind === "list") buildList(box, m);
+  else if (m.kind === "color") buildColor(box, m);
+  else buildDate(box, m);
+  widgetEl.replaceChildren(box);
+  placeWidget(m.rect);
+  if (widget.modal) setTimeout(() => (box.querySelector("[data-first]") || box).focus(), 0);
+  report();
+}
+
+// modal pickers: Esc cancels, Enter accepts (when there is something to accept); a press outside cancels
+widgetEl.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") { e.preventDefault(); hideWidget(true); }
+  else if (e.key === "Enter" && widget.accept) { e.preventDefault(); widget.accept(); }
+});
+wrap.addEventListener("pointerdown", (e) => {
+  if (widget.view && !widgetEl.contains(e.target)) hideWidget(true);
+}, true);
+
+// suggestions
+function buildList(box, m) {
+  widget.accept = null;
+  const list = el("div", "sv-wlist");
+  fillList(list, m);
+  box.append(list);
+  box.style.minWidth = Math.max(160, m.rect.w) / (parseFloat(getComputedStyle(wrap).getPropertyValue("--sv-zoom")) || 1) + "px";
+  setTimeout(() => markItem(m.index), 0);
+}
+function fillList(list, m) {
+  list.replaceChildren(...m.items.map((it, i) => {
+    const row = el("div", "sv-witem", it.value);
+    if (it.label) row.append(el("small", null, it.label));
+    row.addEventListener("pointerdown", (e) => { e.preventDefault(); e.stopPropagation(); pick(i); });
+    return row;
+  }));
+}
+function markItem(i) {
+  const rows = widgetEl.querySelectorAll(".sv-witem");
+  rows.forEach((r, k) => r.classList.toggle("sv-on", k === i));
+  if (rows[i]) rows[i].scrollIntoView({ block: "nearest" });
+}
+
+// dates: date, datetime-local, month, time (the value formats of <input>)
+function buildDate(box, m) {
+  const type = m.type, v = m.value || "";
+  const now = new Date();
+  const today = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  let day = type === "month" ? (v ? v + "-01" : "") : v.slice(0, 10);   // YYYY-MM-DD or ""
+  let time = type === "time" ? v.slice(0, 5) : type === "datetime-local" ? v.slice(11, 16) : "";
+  const base = day || today;
+  let vy = +base.slice(0, 4), vm = +base.slice(5, 7) - 1;               // the month (or year) on screen
+  const lo = m.min || "", hi = m.max || "";
+  const allowed = (s, len) => !(lo && s < lo.slice(0, len)) && !(hi && s > hi.slice(0, len));
+
+  const head = el("div", "sv-whead"), title = el("span"), prev = el("button", "sv-wnav", "‹"), next = el("button", "sv-wnav", "›");
+  prev.type = next.type = "button";
+  head.append(prev, title, next);
+  const grid = el("div", "sv-wgrid");
+  const foot = el("div", "sv-wfoot");
+  let hh, mm;
+
+  const value = () => {
+    if (type === "month") return day ? day.slice(0, 7) : "";
+    if (type === "time") return `${pad(hh.value || 0)}:${pad(mm.value || 0)}`;
+    if (type === "datetime-local") return day ? `${day}T${pad(hh.value || 0)}:${pad(mm.value || 0)}` : "";
+    return day;
+  };
+  widget.accept = () => { const out = value(); if (out || type === "time") pick(out); };
+
+  function draw() {
+    grid.replaceChildren();
+    if (type === "month") {
+      grid.className = "sv-wgrid sv-months";
+      title.textContent = String(vy);
+      MONTHS.forEach((name, i) => {
+        const s = `${vy}-${pad(i + 1)}`;
+        const c = el("div", "sv-wday", name.slice(0, 3));
+        if (day && day.slice(0, 7) === s) c.classList.add("sv-on");
+        if (today.slice(0, 7) === s) c.classList.add("sv-today");
+        if (!allowed(s, 7)) c.classList.add("sv-off");
+        c.addEventListener("click", () => { day = s + "-01"; pick(s); });
+        grid.append(c);
+      });
+      return;
+    }
+    grid.className = "sv-wgrid";
+    title.textContent = `${MONTHS[vm]} ${vy}`;
+    DOW.forEach((d) => grid.append(el("div", "sv-wdow", d)));
+    const first = new Date(vy, vm, 1), shift = (first.getDay() + 6) % 7;   // weeks start on Monday
+    for (let k = 0; k < 42; k++) {
+      const d = new Date(vy, vm, 1 - shift + k);
+      const s = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+      const c = el("div", "sv-wday", String(d.getDate()));
+      if (d.getMonth() !== vm) c.classList.add("sv-other");
+      if (s === today) c.classList.add("sv-today");
+      if (s === day) c.classList.add("sv-on");
+      if (!allowed(s, 10)) c.classList.add("sv-off");
+      c.addEventListener("click", () => {
+        day = s;
+        if (type === "date") pick(s);
+        else { vy = d.getFullYear(); vm = d.getMonth(); draw(); }
+      });
+      grid.append(c);
+    }
+  }
+  prev.addEventListener("click", () => { if (type === "month") vy--; else if (--vm < 0) { vm = 11; vy--; } draw(); });
+  next.addEventListener("click", () => { if (type === "month") vy++; else if (++vm > 11) { vm = 0; vy++; } draw(); });
+
+  if (type === "time" || type === "datetime-local") {
+    const t = el("div", "sv-wtime");
+    hh = el("input"); mm = el("input");
+    for (const [inp, max, val] of [[hh, 23, time.slice(0, 2)], [mm, 59, time.slice(3, 5)]]) {
+      inp.type = "number"; inp.min = "0"; inp.max = String(max); inp.value = val || "00";
+      inp.addEventListener("change", () => { inp.value = pad(Math.max(0, Math.min(max, +inp.value || 0))); });
+    }
+    hh.dataset.first = "";
+    t.append(hh, el("span", null, ":"), mm);
+    foot.append(t);
+  } else {
+    const todayBtn = el("button", "sv-btn", type === "month" ? "Este mes" : "Hoy");
+    todayBtn.type = "button";
+    todayBtn.addEventListener("click", () => pick(type === "month" ? today.slice(0, 7) : today));
+    foot.append(todayBtn);
+  }
+  const right = el("div", "sv-wtime");
+  const clear = el("button", "sv-btn", "Borrar");
+  clear.type = "button";
+  clear.addEventListener("click", () => pick(""));
+  right.append(clear);
+  if (type === "time" || type === "datetime-local") {
+    const ok = el("button", "sv-btn sv-allow", "Aceptar");
+    ok.type = "button";
+    ok.addEventListener("click", () => widget.accept());
+    right.append(ok);
+  }
+  foot.append(right);
+  if (type !== "time") { box.append(head, grid); draw(); }
+  box.append(foot);
+  box.tabIndex = -1;
+}
+
+// colors: saturation/value square, hue bar, hex, a few swatches; live while choosing (as Chrome's picker)
+function hsvToHex(h, s, v) {
+  const f = (n) => { const k = (n + h / 60) % 6; return v - v * s * Math.max(0, Math.min(k, 4 - k, 1)); };
+  return "#" + [f(5), f(3), f(1)].map((x) => pad(Math.round(x * 255).toString(16))).join("");
+}
+function hexToHsv(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex || "");
+  if (!m) return null;
+  const n = parseInt(m[1], 16), r = (n >> 16) / 255, g = ((n >> 8) & 255) / 255, b = (n & 255) / 255;
+  const max = Math.max(r, g, b), d = max - Math.min(r, g, b);
+  let h = 0;
+  if (d) h = max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return [(h * 60 + 360) % 360, max ? d / max : 0, max];
+}
+function buildColor(box, m) {
+  let [h, s, v] = hexToHsv(m.value) || [220, 0.75, 1];
+  const sv = el("div", "sv-wsv"), svDot = el("div", "sv-wdot");
+  const hue = el("div", "sv-whue"), hueDot = el("div", "sv-wdot");
+  sv.append(svDot); hue.append(hueDot);
+  const prevBox = el("div", "sv-wprev"), hex = el("input", "sv-whex");
+  hex.spellcheck = false;
+  const sw = el("div", "sv-wswatches");
+  const cur = () => hsvToHex(h, s, v);
+  function paint(fromHex) {
+    sv.style.background = `linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, transparent), hsl(${h} 100% 50%)`;
+    svDot.style.left = s * 100 + "%"; svDot.style.top = (1 - v) * 100 + "%";
+    hueDot.style.left = (h / 360) * 100 + "%";
+    prevBox.style.background = cur();
+    if (!fromHex) hex.value = cur();
+  }
+  function live() { widget.changed = true; toTab({ op: "live", value: cur() }); }
+  const drag = (area, fn) => {
+    const at = (e) => { const r = area.getBoundingClientRect(); fn(Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)), Math.max(0, Math.min(1, (e.clientY - r.top) / r.height))); paint(); live(); };
+    area.addEventListener("pointerdown", (e) => { area.setPointerCapture(e.pointerId); at(e); });
+    area.addEventListener("pointermove", (e) => { if (area.hasPointerCapture(e.pointerId)) at(e); });
+  };
+  drag(sv, (x, y) => { s = x; v = 1 - y; });
+  drag(hue, (x) => { h = x * 360; });
+  hex.addEventListener("input", () => { const t = hexToHsv(hex.value.trim()); if (t) { [h, s, v] = t; paint(true); live(); } });
+  for (const c of SWATCHES) {
+    const b = el("div", "sv-wswatch");
+    b.style.background = c;
+    b.addEventListener("click", () => { [h, s, v] = hexToHsv(c); paint(); live(); });
+    sw.append(b);
+  }
+  const foot = el("div", "sv-wfoot"), left = el("div", "sv-wtime"), right = el("div", "sv-wtime");
+  left.append(prevBox, hex);
+  const cancel = el("button", "sv-btn", "Cancelar"), ok = el("button", "sv-btn sv-allow", "Aceptar");
+  cancel.type = ok.type = "button";
+  cancel.addEventListener("click", () => hideWidget(true));
+  widget.accept = () => pick(cur());
+  ok.addEventListener("click", () => widget.accept());
+  right.append(cancel, ok);
+  foot.append(left, right);
+  ok.dataset.first = "";
+  box.append(sv, hue, sw, foot);
+  box.tabIndex = -1;
+  paint();
+}
+
+// --- from main.cjs (keys of termbrowser.py, new-window links of the pages, size)
+tb.onCmd((c) => {
+  const v = views.get(state.active);
+  switch (c.cmd) {
+    case "panel": toggleOverlay(c.open === undefined ? !overlay.classList.contains("sv-open") : !!c.open); break;
+    case "newtab": toggleOverlay(true); break;
+    case "closetab": if (state.active) closeTab(state.active); break;
+    case "nexttab": cycleTab(1); break;
+    case "prevtab": cycleTab(-1); break;
+    case "open": createTab(c.url, c.mobile); break;
+    case "navigate": if (v) v.view.loadURL(normalize(c.url) || c.url); else createTab(c.url); break;
+    case "reload": if (v) v.view.reload(); break;
+    case "popup": { // a link that wanted a new window, from the page with that guest id: new tab, same mode
+      const from = state.tabs.find((t) => views.get(t.id)?.guest === c.guest);
+      createTab(c.url, from ? from.mobile : state.mobile);
+      break;
+    }
+    case "zoom": wrap.style.setProperty("--sv-zoom", String(c.zoom)); report(); break;
+    case "nudge": { // a still page must paint once more (main.cjs, repaint): one pixel, invisible
+      let n = document.getElementById("sv-nudge");
+      if (!n) {
+        n = document.createElement("div");
+        n.id = "sv-nudge";
+        n.style.cssText = "position:fixed;left:0;bottom:0;width:1px;height:1px;pointer-events:none;z-index:2147483647;background:#000";
+        document.body.append(n);
+      }
+      n.style.opacity = n.style.opacity === "0.011" ? "0.01" : "0.011";
+      break;
+    }
+    case "focus": if (!overlay.classList.contains("sv-open") && !perm.classList.contains("sv-open")) focusActive(); break;
+    case "permission": permQueue.push(c); showPerm(); break;
+  }
+});
+window.addEventListener("resize", report);
+
+// --- start
+tb.onInit((init) => {
+  UA_DESKTOP = init.uaDesktop;
+  UA_MOBILE = init.uaMobile;
+  const saved = init.state || {};
+  state.tabs = Array.isArray(saved.tabs) ? saved.tabs.filter((t) => t && /^https?:\/\//i.test(t.url)) : [];
+  state.active = saved.active ?? null;
+  state.mobile = saved.mobile !== false;
+  state.handle = saved.handle || null;
+  mobileToggle.checked = state.mobile;
+  wrap.style.setProperty("--sv-zoom", String(init.zoom || 1));
+  placeHandle();
+  for (const tab of state.tabs) mountTab(tab);
+  if (!state.tabs.some((t) => t.id === state.active)) state.active = state.tabs[0]?.id ?? null;
+  switchTab(state.active);
+  if (init.url) createTab(init.url);
+  else if (!state.tabs.length) toggleOverlay(true);
+});
+tb.ready();
+</script>
+</body>
+</html>

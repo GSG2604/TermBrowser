@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Comprobación de seguridad</title>
+<style>
+  body { font: 18px system-ui, sans-serif; background: #161616; color: #eee; margin: 24px; }
+  h1 { font-size: 26px; margin: 0 0 12px; }
+  section { background: #232323; border: 1px solid #3a3a3a; border-radius: 8px; padding: 14px 18px; margin: 12px 0; }
+  button { font: inherit; padding: 8px 14px; margin: 4px 8px 4px 0; border-radius: 6px; border: 1px solid #555;
+           background: #333; color: #fff; cursor: pointer; }
+  .ok { color: #6fdc7a; } .bad { color: #ff6b6b; }
+  small { color: #aaa; }
+</style>
+</head>
+<body>
+<h1>TermBrowser: comprobación de seguridad (2026-12-05)</h1>
+
+<section>
+  <b>1. Aislamiento</b> (automático): la página no debe ver nada de Node ni de Electron.
+  <div id="iso"></div>
+</section>
+
+<section>
+  <b>2. Títulos con secuencias</b>. Cada botón pone un título con caracteres de control. La barra de abajo debe mostrar
+  el texto sin ellos, el título de la pestaña de FastTerm NO debe cambiar a "HACK", y tu portapapeles NO debe pasar a
+  "ROBADO" (pega en otro sitio para comprobarlo).<br>
+  <button onclick="setTitle(1)">Título que cambia el de la ventana</button>
+  <button onclick="setTitle(2)">Título que escribe el portapapeles</button>
+  <button onclick="alert('aviso con \x1b[31mcolor\x1b[0m y \x07 campana')">Alerta con secuencias</button>
+</section>
+
+<section>
+  <b>3. Ventanas nuevas</b>. Solo la de https debe abrir una pestaña nueva; las otras dos no hacen nada.<br>
+  <button onclick="window.open('file://127.0.0.1/c$/')">Abrir file:// (ruta de red)</button>
+  <button onclick="window.open('data:text/html,hola')">Abrir data:</button>
+  <button onclick="window.open('https://example.com')">Abrir https://example.com</button>
+</section>
+
+<section>
+  <b>4. Uso normal</b> <small>(fuera de esta página)</small>: un vídeo de YouTube, tus sesiones iniciadas siguen, y los
+  selectores de bench/widgets.html (sugerencias, fechas, colores) funcionan.
+</section>
+
+<script>
+  const iso = document.getElementById("iso");
+  const leaks = ["require", "process", "module", "Buffer", "global", "electron"].filter((k) => typeof window[k] !== "undefined");
+  iso.innerHTML = leaks.length
+    ? '<span class="bad">MAL: la página ve ' + leaks.join(", ") + "</span>"
+    : '<span class="ok">bien: ni require, ni process, ni Buffer</span>';
+  function setTitle(kind) {
+    document.title = kind === 1
+      ? "\x1b]0;HACK\x07 titulo limpio"
+      : "\x1b]52;c;" + btoa("ROBADO") + "\x07 titulo limpio";
+  }
+</script>
+</body>
+</html>

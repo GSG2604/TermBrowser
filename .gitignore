@@ -1,0 +1,17 @@
+# browser profiles: cookies, sign-ins, history (never in the repository)
+profile/
+profile-electron/
+
+# run logs, local settings, environment, caches
+logs/
+config.json
+venv/
+__pycache__/
+*.pyc
+
+# Electron (npm install in electron\)
+electron/node_modules/
+
+# local notes, old history and results (not part of the project)
+dev/
+*.bak

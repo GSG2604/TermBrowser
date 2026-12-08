@@ -1,0 +1,4 @@
+# TermRender brings numpy, numba, opencv-python and pillow
+termrender @ git+https://github.com/GSG2604/TermRender
+# only for the headless Edge engine (--engine edge)
+websocket-client>=1.9

@@ -1,0 +1,11 @@
+{
+  "name": "termbrowser-electron",
+  "version": "0.1.0",
+  "private": true,
+  "description": "TermBrowser page engine: offscreen Electron, frames and events over a local socket",
+  "main": "main.cjs",
+  "license": "MIT",
+  "devDependencies": {
+    "electron": "github:castlabs/electron-releases#v41.7.1+wvcus"
+  }
+}

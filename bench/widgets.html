@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Controles con ventana propia</title>
+<!-- The form controls Chromium draws as popups of their own (outside the page): do they reach our frames?
+     run.bat file:///<full path of this folder>/bench/widgets.html -->
+<style>
+body { font: 18px system-ui, sans-serif; background: #1d2230; color: #eee; margin: 40px; }
+label { display: block; margin: 0 0 26px; }
+select, input { font: inherit; margin-left: 10px; }
+.custom { position: relative; display: inline-block; margin-left: 10px; }
+.custom ul { position: absolute; left: 0; top: 100%; margin: 4px 0 0; padding: 4px 0; list-style: none; background: #fff; color: #000; border-radius: 6px; display: none; min-width: 160px; }
+.custom:focus-within ul { display: block; }
+.custom li { padding: 4px 12px; }
+</style>
+</head>
+<body>
+<label>1. Select normal
+  <select><option>Primera opción</option><option>Segunda opción</option><option>Tercera opción</option><option>Cuarta opción</option></select>
+</label>
+<label>2. Select con muchas opciones
+  <select><script>for (let i = 1; i <= 40; i++) document.write(`<option>Opción ${i}</option>`)</script></select>
+</label>
+<label>3. Sugerencias (datalist)
+  <input list="frutas" placeholder="Escribe: m..."><datalist id="frutas"><option>Manzana</option><option>Mango</option><option>Melón</option><option>Mandarina</option></datalist>
+</label>
+<label>4. Fecha <input type="date"></label>
+<label>5. Color <input type="color" value="#4080ff"></label>
+<label>6. Desplegable hecho con HTML (referencia: dentro de la página)
+  <span class="custom" tabindex="0">Abrir<ul><li>Uno</li><li>Dos</li><li>Tres</li></ul></span>
+</label>
+<label>7. Autocompletado del navegador <input name="email" autocomplete="email" placeholder="correo"></label>
+</body>
+</html>

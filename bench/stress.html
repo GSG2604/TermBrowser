@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>TermBrowser: prueba de carga</title>
+<!-- A page that changes at 60 fps on purpose, to find the ceiling of the chain (Electron -> TermRender ->
+     terminal) when the content does not hold it back. WebGL draws it on the GPU: the page itself costs
+     almost no CPU. The mode goes after # in the URL:
+       #noise     every pixel a new color every frame: the worst case (every cell, both colors, changes)
+       #plasma    smooth moving colors over the whole page: everything changes, neighbours look alike
+       #half      the plasma on the left half only: half the cells change
+       #bars      bars sliding sideways: big flat areas (colors repeat along a row)
+       #still     nothing moves after the first frame (only the counter): the floor of the chain
+     Click (or a key) goes to the next mode. Top left: mode and the page's own frames per second. -->
+<style>
+html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
+canvas { display: block; width: 100vw; height: 100vh; }
+#hud { position: fixed; left: 12px; top: 10px; font: 600 28px/1.2 "Segoe UI", sans-serif; color: #fff;
+       background: rgba(0,0,0,.7); padding: 6px 12px; border-radius: 8px; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hud"></div>
+<script>
+const MODES = ["noise", "plasma", "half", "bars", "still"];
+let mode = MODES.indexOf(location.hash.slice(1));
+if (mode < 0) mode = 0;
+
+const canvas = document.getElementById("c"), hud = document.getElementById("hud");
+const gl = canvas.getContext("webgl", { antialias: false, preserveDrawingBuffer: false });
+
+const VS = "attribute vec2 p; void main() { gl_Position = vec4(p, 0.0, 1.0); }";
+const FS = `precision highp float;
+uniform vec2 size; uniform float t; uniform int mode;
+float hash(vec2 p, float s) { return fract(sin(dot(p, vec2(12.9898, 78.233)) + s * 0.618) * 43758.5453); }
+vec3 plasma(vec2 uv, float t) {
+  float v = sin(uv.x * 9.0 + t * 2.1) + sin(uv.y * 7.0 - t * 1.7) + sin((uv.x + uv.y) * 6.0 + t * 1.3)
+          + sin(length(uv - 0.5) * 14.0 - t * 2.5);
+  return 0.5 + 0.5 * vec3(sin(v * 1.7), sin(v * 1.7 + 2.1), sin(v * 1.7 + 4.2));
+}
+void main() {
+  vec2 px = floor(gl_FragCoord.xy), uv = gl_FragCoord.xy / size;
+  vec3 c;
+  if (mode == 0) c = vec3(hash(px, t), hash(px + 17.0, t), hash(px + 41.0, t));
+  else if (mode == 1) c = plasma(uv, t);
+  else if (mode == 2) c = uv.x < 0.5 ? plasma(uv, t) : vec3(0.12, 0.14, 0.2);
+  else if (mode == 3) {
+    float b = floor(uv.x * 24.0 + t * 3.0);
+    c = 0.5 + 0.5 * vec3(sin(b * 0.9), sin(b * 0.9 + 2.0), sin(b * 0.9 + 4.0));
+  }
+  else c = plasma(uv, 0.0);
+  gl_FragColor = vec4(c, 1.0);
+}`;
+
+function shader(type, src) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, src);
+  gl.compileShader(s);
+  return s;
+}
+const prog = gl.createProgram();
+gl.attachShader(prog, shader(gl.VERTEX_SHADER, VS));
+gl.attachShader(prog, shader(gl.FRAGMENT_SHADER, FS));
+gl.linkProgram(prog);
+gl.useProgram(prog);
+const buf = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+const loc = gl.getAttribLocation(prog, "p");
+gl.enableVertexAttribArray(loc);
+gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+const uSize = gl.getUniformLocation(prog, "size"), uT = gl.getUniformLocation(prog, "t"),
+      uMode = gl.getUniformLocation(prog, "mode");
+
+function resize() {
+  canvas.width = window.innerWidth;
+  canvas.height = window.innerHeight;
+  gl.viewport(0, 0, canvas.width, canvas.height);
+}
+window.addEventListener("resize", resize);
+resize();
+
+function next() {
+  mode = (mode + 1) % MODES.length;
+  history.replaceState(null, "", "#" + MODES[mode]);
+}
+window.addEventListener("pointerdown", next);
+window.addEventListener("keydown", next);
+
+let frames = 0, last = performance.now(), fps = 0, drewStill = false;
+function frame(now) {
+  frames++;
+  if (now - last >= 1000) {
+    fps = frames * 1000 / (now - last);
+    frames = 0;
+    last = now;
+  }
+  hud.textContent = `${MODES[mode]}  ${fps.toFixed(0)} fps`;
+  if (MODES[mode] !== "still" || !drewStill) {
+    gl.uniform2f(uSize, canvas.width, canvas.height);
+    gl.uniform1f(uT, now / 1000);
+    gl.uniform1i(uMode, mode);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    drewStill = MODES[mode] === "still";
+  }
+  if (MODES[mode] !== "still") drewStill = false;
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

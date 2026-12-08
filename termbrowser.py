@@ -17,6 +17,7 @@ if "TERMBROWSER_THREADS" in os.environ:
 
 # the library goes before numpy and cv2 (thread settings); venv\\Lib\\site-packages\\termrender.pth points to it
 from termrender import CHARSETS, COLORS, Renderer, Settings, Stream, Terminal, warmup  # noqa: E402
+from termrender.ui import UI, Button, Row, Select, Stepper, Toggle, settings_panel  # noqa: E402
 
 import cv2  # noqa: E402
 
@@ -76,6 +77,11 @@ DEFAULTS = {
     "engine": "electron",  # electron (our own, offscreen, frames without JPEG) or edge (headless Edge, CDP)
     "electron_exe": "",    # empty = the castlabs Electron in electron\node_modules (npm install)
 }
+
+# the library's fields in the Ctrl+G panel (termrender.ui.settings_panel); TermBrowser's own rows go after them
+KIT_FIELDS = ("color", "charset", "dual", "budget", "scale", "quant", "thr", "cell_aspect", "contrast", "gamma",
+              "levels", "dither")
+KIT_FOOTER = "Esc o Ctrl+G cerrar"
 
 # settings panel rows: (key, label, kind, spec)
 SETTINGS = [
@@ -251,6 +257,10 @@ class App:
         self.clicks = 0
         self.grid = None
         self.viewport = (1, 1)
+        # the settings panel is termrender.ui's (sized 1:1 with the screen: query_pixels at each layout)
+        self.ui = UI()
+        self.kit = None        # the panel, built the first time it opens
+        self.kit_ver = 0       # bumps when the panel drew something new (the overlay must be laid again)
 
     def flash(self, text):
         self.msg, self.msg_t = text, time.perf_counter()
@@ -275,6 +285,9 @@ class App:
             else:
                 evs.append(ev)
         for ev in evs:
+            if ev[0] == "report":  # the terminal's cell size in pixels, for the panel's size
+                self.ui.handle(ev)
+                continue
             if ev[0] in ("mouse", "wheel"):
                 self.mouse(ev)
             elif self.prompt is not None:
@@ -290,7 +303,10 @@ class App:
         if self.prompt is not None:
             return ("address", self.prompt)
         if self.panel:
-            return ("panel", self.sel, tuple(self.panel_items()))
+            self.ui.tick()
+            if self.ui.render():
+                self.kit_ver += 1
+            return ("kit", self.kit_ver)
         if self.msg and time.perf_counter() - self.msg_t < 2.5:
             return ("toast", self.msg)
         return None
@@ -300,6 +316,8 @@ class App:
             return None
         if state[0] == "address":
             return overlay.address_bar(tw, th, self.sub_aspect, state[1], ADDRESS_HINT)
+        if state[0] == "kit":
+            return self.ui.overlay  # the same size as the grid's picture (UI.sync at each layout)
         if state[0] == "panel":
             return overlay.settings_panel(tw, th, self.sub_aspect, "Ajustes", list(state[2]), state[1],
                                           PANEL_FOOTER)
@@ -355,7 +373,75 @@ class App:
             v = min(hi, max(lo, v))
             st[key] = round(v, 2) if isinstance(inc, float) else int(v)
 
+    # ---- the settings panel (termrender.ui)
+    def build_kit(self):
+        st = self.st
+        self.kst = Settings().update({k: st[k] for k in KIT_FIELDS})
+        backend_spec = next(spec for key, _l, _k, spec in SETTINGS if key == "backend")
+        values, labels = backend_spec
+        x = self.kit_extra = {
+            "backend": Select([(v, labels.get(v, v)) for v in values], value=st["backend"]),
+            "fps": Stepper(st["fps"], 5, 120, 5, fmt="{:.0f}"),
+            "page_width": Stepper(st["page_width"], 320, 3840, 160, fmt="{:.0f} px"),
+            "hud": Toggle("", bool(st["hud"])),
+        }
+        for key, w in x.items():
+            w.on("change", lambda _w, v, key=key: st.__setitem__(key, (1 if v else 0) if key == "hud" else v))
+        redraw, save, quit_ = Button("Redibujar"), Button("Guardar"), Button("Salir", kind="danger")
+        redraw.on("click", lambda _w: self.change_action("full"))
+        save.on("click", lambda _w: self.change_action("save"))
+        quit_.on("click", lambda _w: self.change_action("quit"))
+        self.kit = settings_panel(self.kst, fields=KIT_FIELDS, footer=KIT_FOOTER, extra=[
+            ("Motor", x["backend"]), ("FPS máximos", x["fps"]), ("Ancho de página (zoom)", x["page_width"]),
+            ("Barra inferior", x["hud"]), Row(redraw, save, quit_, spacing=0.5)])
+        self.kit.on("change", lambda _w, name, value: st.__setitem__(name, value))
+        self.kit.on("close", lambda _w: self.close_panel())
+
+    def change_action(self, key):
+        i = next(i for i, row in enumerate(SETTINGS) if row[0] == key)
+        self.change(i, 0)
+        if key in ("full", "save"):  # the old toast is under the panel: say it in the kit's own
+            self.ui.toast(self.msg)
+
+    def open_panel(self):
+        if self.kit is None:
+            self.build_kit()
+        else:  # bring the controls up to date: keys may have changed st meanwhile
+            self.kst.update({k: self.st[k] for k in KIT_FIELDS})
+            self.kit.sync()
+            for key, w in self.kit_extra.items():
+                v = bool(self.st[key]) if key == "hud" else self.st[key]
+                if w.value != v:
+                    if isinstance(w, Toggle):
+                        w.value = v
+                    else:
+                        w._value = v
+                        w.invalidate()
+        self.panel = True
+        self.ui.show(self.kit, anchor="center")
+
+    def close_panel(self):
+        self.panel = False
+        if self.kit is not None:
+            self.ui.hide(self.kit)
+
+    def kit_event(self, ev):
+        if ev[0] == "ctrl" and ev[1] in ("g", "q"):
+            if ev[1] == "q":
+                self.quit = True
+            self.close_panel()
+            return
+        if ev[0] == "key" and ev[1] == "Escape" and not any(sl.popup for sl in self.ui.slots):
+            self.close_panel()
+            return
+        used = self.ui.handle(ev)
+        if not used and ev[0] == "mouse" and ev[1] == "press":
+            self.close_panel()  # a click outside the panel closes it, as before
+
     def panel_key(self, ev):
+        if self.kit is not None:
+            self.kit_event(ev)
+            return
         if ev[0] == "paste":
             return
         kind, val, mods = ev
@@ -428,7 +514,7 @@ class App:
 
     def mouse(self, ev):
         if self.panel:
-            self.panel_mouse(ev)
+            self.kit_event(ev)
             return
         if self.prompt is not None and ev[0] == "mouse" and ev[1] == "press":
             self.prompt = None
@@ -474,7 +560,7 @@ class App:
                 self.quit = True
                 return
             if val == "g":
-                self.panel = True
+                self.open_panel()
                 return
             if hasattr(page, "ui_command") and val in ("o", "t", "w"):
                 page.ui_command({"o": "panel", "t": "newtab", "w": "closetab"}[val])
@@ -800,6 +886,9 @@ def loop(page, st, app, stats, log, stream, out, tin):
             app.grid = grid
             app.viewport = (vw, vh)
             app.sub_aspect = st["cell_aspect"] * sample[0] / sample[1]
+            with stream.lock:
+                app.ui.sync(renderer)
+            UI.query_pixels(out)  # its answer comes as an input event: the panel is sized 1:1 with the screen
             page.set_viewport(vw, vh)
             shown_state = "new grid"  # the overlay is drawn at the new size
             if log:

@@ -241,6 +241,9 @@ class TermInput:
             except ValueError:
                 nums.append(1)
         mods = vt_mods(nums[1]) if len(nums) > 1 else 0
+        if fin == "t" and nums and nums[0] in (4, 6) and len(nums) >= 3:
+            # replies to CSI 14 t / CSI 16 t: text area / one cell in screen pixels (for termrender.ui's size)
+            return ("report", "text_px" if nums[0] == 4 else "cell_px", nums[2], nums[1])
         if fin == "~":
             name = TILDE_KEYS.get(nums[0])
             return ("key", name, mods) if name else None

@@ -210,7 +210,7 @@ overlay.addEventListener("keydown", (e) => { if (e.key === "Escape" && state.tab
 
 function focusActive() {
   const v = views.get(state.active);
-  if (v) v.view.focus();
+  if (v?.view) v.view.focus();
 }
 
 // --- handle, draggable on both axes (position as a fraction of the page)
@@ -310,7 +310,9 @@ function makeView(tab) {
   return view;
 }
 
-function mountTab(tab) {
+// load = false: only its button in the panel; the page loads the first time the tab is shown (restored
+// tabs, so a video in a tab nobody is looking at does not start playing)
+function mountTab(tab, load = true) {
   const tabEl = document.createElement("button");
   tabEl.type = "button";
   tabEl.className = "sv-tab";
@@ -319,8 +321,14 @@ function mountTab(tab) {
     else { switchTab(tab.id); toggleOverlay(false); }
   });
   tabBar.appendChild(tabEl);
-  views.set(tab.id, { view: makeView(tab), tabEl, guest: null });
+  views.set(tab.id, { view: load ? makeView(tab) : null, tabEl, guest: null });
   fillTab(tab);
+}
+
+function ensureView(id) {
+  const v = views.get(id), tab = state.tabs.find((t) => t.id === id);
+  if (v && !v.view && tab) v.view = makeView(tab);
+  return v;
 }
 
 function createTab(raw, forceMobile) {
@@ -336,9 +344,10 @@ function createTab(raw, forceMobile) {
 function switchTab(id) {
   state.active = id;
   if (widget.view) hideWidget(true);
+  if (id != null) ensureView(id);
   for (const [tid, v] of views) {
     v.tabEl.classList.toggle("sv-active", tid === id);
-    v.view.classList.toggle("sv-on", tid === id);
+    if (v.view) v.view.classList.toggle("sv-on", tid === id);
   }
   empty.style.display = state.tabs.length ? "none" : "";
   if (!overlay.classList.contains("sv-open")) focusActive();
@@ -348,7 +357,7 @@ function switchTab(id) {
 
 function closeTab(id) {
   const v = views.get(id);
-  if (v) { v.view.remove(); v.tabEl.remove(); views.delete(id); }
+  if (v) { v.view?.remove(); v.tabEl.remove(); views.delete(id); }
   const i = state.tabs.findIndex((t) => t.id === id);
   if (i >= 0) state.tabs.splice(i, 1);
   if (String(state.active) === String(id)) {
@@ -370,13 +379,13 @@ const activeTab = () => state.tabs.find((t) => t.id === state.active);
 // --- actions
 $("[data-refresh]").addEventListener("click", () => {
   const v = views.get(state.active);
-  if (v) v.view.reload();
+  if (v?.view) v.view.reload();
   toggleOverlay(false);
 });
 
 $("[data-ua]").addEventListener("click", () => {
-  const tab = activeTab(), v = tab && views.get(tab.id);
-  if (!v) return;
+  const tab = activeTab(), v = tab && ensureView(tab.id);
+  if (!v?.view) return;
   tab.mobile = !tab.mobile;
   fillTab(tab);
   save();
@@ -701,8 +710,8 @@ tb.onCmd((c) => {
     case "nexttab": cycleTab(1); break;
     case "prevtab": cycleTab(-1); break;
     case "open": createTab(c.url, c.mobile); break;
-    case "navigate": if (v) v.view.loadURL(normalize(c.url) || c.url); else createTab(c.url); break;
-    case "reload": if (v) v.view.reload(); break;
+    case "navigate": if (v?.view) v.view.loadURL(normalize(c.url) || c.url); else createTab(c.url); break;
+    case "reload": if (v?.view) v.view.reload(); break;
     case "popup": { // a link that wanted a new window, from the page with that guest id: new tab, same mode
       const from = state.tabs.find((t) => views.get(t.id)?.guest === c.guest);
       createTab(c.url, from ? from.mobile : state.mobile);
@@ -738,11 +747,14 @@ tb.onInit((init) => {
   mobileToggle.checked = state.mobile;
   wrap.style.setProperty("--sv-zoom", String(init.zoom || 1));
   placeHandle();
-  for (const tab of state.tabs) mountTab(tab);
+  // restored tabs: buttons only; just the one shown loads (none of them if a URL came on the command line)
+  for (const tab of state.tabs) mountTab(tab, false);
   if (!state.tabs.some((t) => t.id === state.active)) state.active = state.tabs[0]?.id ?? null;
-  switchTab(state.active);
   if (init.url) createTab(init.url);
-  else if (!state.tabs.length) toggleOverlay(true);
+  else {
+    switchTab(state.active);
+    if (!state.tabs.length) toggleOverlay(true);
+  }
 });
 tb.ready();
 </script>

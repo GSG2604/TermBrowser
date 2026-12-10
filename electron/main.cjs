@@ -220,6 +220,12 @@ function createHost(startUrl) {
       webviewTag: true, preload: path.join(__dirname, "host-preload.cjs"),
     },
   });
+  // a page leaving fullscreen (YouTube's F) shows our window on Electron 45 ("No content under offscreen
+  // mode"), with no "show" event: hidden again. Undoing the native fullscreen on entry instead made the
+  // tab's renderer crash on exit.
+  const keepHidden = () => { if (host && !host.isDestroyed() && host.isVisible()) host.hide(); };
+  for (const ev of ["enter-html-full-screen", "leave-html-full-screen", "enter-full-screen", "leave-full-screen"])
+    host.on(ev, () => setImmediate(keepHidden));
   const wc = host.webContents;
   wc.setFrameRate(60);
   wc.on("paint", (e, dirty, image) => {
